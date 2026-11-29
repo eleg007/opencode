@@ -531,55 +531,103 @@ function split(text: string) {
   return pieces
 }
 
-export function createBrowserDraftStore(): DraftStore {
-  const request = indexedDB.open("opencode-drafts", 1)
-  request.addEventListener("upgradeneeded", () => {
-    request.result.createObjectStore("documents")
-    request.result.createObjectStore("blobs")
-  })
+// Resilient IndexedDB wrapper that reopens the connection when the browser tears it down
+// (reload, storage eviction, or another context triggers versionchange).
+function resilientDatabase(open: () => Promise<IDBDatabase>) {
+  let connection: Promise<IDBDatabase> | undefined
 
-  const db = new Promise<IDBDatabase>((resolve, reject) => {
-    request.addEventListener("success", () => {
-      const database = request.result
-      const transaction = database.transaction(["documents", "blobs"], "readwrite")
-      const documents = transaction.objectStore("documents").getAll()
-      documents.addEventListener("success", () => {
-        const used = referenced(`[${documents.result.join(",")}]`)
-        const store = transaction.objectStore("blobs")
-        const blobs = store.openKeyCursor()
-        blobs.addEventListener("success", () => {
-          const cursor = blobs.result
-
-          if (!cursor) return
-
-          if (!used.has(String(cursor.key))) store.delete(cursor.key)
-          cursor.continue()
+  const getConnection = () => {
+    if (!connection) {
+      connection = open().then((db) => {
+        db.addEventListener("close", () => {
+          if (connection === promise) connection = undefined
         })
+        db.addEventListener("versionchange", () => {
+          db.close()
+          if (connection === promise) connection = undefined
+        })
+        return db
       })
-      transaction.addEventListener("complete", () => resolve(database))
-      transaction.addEventListener("abort", () => resolve(database))
+    }
+    return connection
+  }
+
+  const promise = getConnection()
+
+  return async <T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> => {
+    let retried = false
+    while (true) {
+      try {
+        return await fn(await getConnection())
+      } catch (error) {
+        if (retried) throw error
+        if (error instanceof DOMException && error.name === "InvalidStateError") {
+          // Browser closed the connection underneath us (teardown race). Reopen once.
+          connection = undefined
+          retried = true
+          continue
+        }
+        throw error
+      }
+    }
+  }
+}
+
+export function createBrowserDraftStore(): DraftStore {
+  const open = () =>
+    new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("opencode-drafts", 1)
+      request.addEventListener("upgradeneeded", () => {
+        request.result.createObjectStore("documents")
+        request.result.createObjectStore("blobs")
+      })
+      request.addEventListener("success", () => {
+        const database = request.result
+        const transaction = database.transaction(["documents", "blobs"], "readwrite")
+        const documents = transaction.objectStore("documents").getAll()
+        documents.addEventListener("success", () => {
+          const used = referenced(`[${documents.result.join(",")}]`)
+          const store = transaction.objectStore("blobs")
+          const blobs = store.openKeyCursor()
+          blobs.addEventListener("success", () => {
+            const cursor = blobs.result
+
+            if (!cursor) return
+
+            if (!used.has(String(cursor.key))) store.delete(cursor.key)
+            cursor.continue()
+          })
+        })
+        transaction.addEventListener("complete", () => resolve(database))
+        transaction.addEventListener("abort", () => resolve(database))
+      })
+      request.addEventListener("error", () => reject(request.error))
     })
-    request.addEventListener("error", () => reject(request.error))
-  })
+
+  const withDatabase = resilientDatabase(open)
 
   const get = async (store: string, key: string) => {
-    const result = (await db).transaction(store).objectStore(store).get(key)
+    return withDatabase(async (db) => {
+      const result = db.transaction(store).objectStore(store).get(key)
 
-    return new Promise<unknown>((resolve, reject) => {
-      result.addEventListener("success", () => resolve(result.result))
-      result.addEventListener("error", () => reject(result.error))
+      return new Promise<unknown>((resolve, reject) => {
+        result.addEventListener("success", () => resolve(result.result))
+        result.addEventListener("error", () => reject(result.error))
+      })
     })
   }
 
   const write = async (store: string, key: string, value?: unknown) => {
-    const transaction = (await db).transaction(store, "readwrite")
+    return withDatabase(async (db) => {
+      const transaction = db.transaction(store, "readwrite")
 
-    if (value === undefined) transaction.objectStore(store).delete(key)
-    else transaction.objectStore(store).put(value, key)
+      if (value === undefined) transaction.objectStore(store).delete(key)
+      else transaction.objectStore(store).put(value, key)
 
-    return new Promise<void>((resolve, reject) => {
-      transaction.addEventListener("complete", () => resolve())
-      transaction.addEventListener("error", () => reject(transaction.error))
+      return new Promise<void>((resolve, reject) => {
+        transaction.addEventListener("complete", () => resolve())
+        transaction.addEventListener("error", () => reject(transaction.error))
+      })
     })
   }
 
@@ -591,30 +639,32 @@ export function createBrowserDraftStore(): DraftStore {
       // reference check and this write. The put is issued from the last lookup's callback so the
       // transaction is never left without a pending request.
       const ids = [...referenced(value)]
-      const transaction = (await db).transaction(["blobs", "documents"], "readwrite")
-      const missing: string[] = []
+      return withDatabase(async (db) => {
+        const transaction = db.transaction(["blobs", "documents"], "readwrite")
+        const missing: string[] = []
 
-      const publish = () => {
-        if (!strict || missing.length === 0) transaction.objectStore("documents").put(value, key)
-      }
+        const publish = () => {
+          if (!strict || missing.length === 0) transaction.objectStore("documents").put(value, key)
+        }
 
-      let remaining = ids.length
+        let remaining = ids.length
 
-      if (remaining === 0) publish()
+        if (remaining === 0) publish()
 
-      for (const id of ids) {
-        const lookup = transaction.objectStore("blobs").getKey(id)
-        lookup.addEventListener("success", () => {
-          if (lookup.result === undefined) missing.push(id)
+        for (const id of ids) {
+          const lookup = transaction.objectStore("blobs").getKey(id)
+          lookup.addEventListener("success", () => {
+            if (lookup.result === undefined) missing.push(id)
 
-          if (--remaining === 0) publish()
+            if (--remaining === 0) publish()
+          })
+        }
+
+        return new Promise<string[]>((resolve, reject) => {
+          transaction.addEventListener("complete", () => resolve(missing))
+          transaction.addEventListener("error", () => reject(transaction.error))
+          transaction.addEventListener("abort", () => reject(transaction.error))
         })
-      }
-
-      return new Promise<string[]>((resolve, reject) => {
-        transaction.addEventListener("complete", () => resolve(missing))
-        transaction.addEventListener("error", () => reject(transaction.error))
-        transaction.addEventListener("abort", () => reject(transaction.error))
       })
     },
     remove: (key) => write("documents", key),

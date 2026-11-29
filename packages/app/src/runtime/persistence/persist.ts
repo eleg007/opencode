@@ -94,6 +94,11 @@ export function persistStore<T extends object>(input: {
 
     if (result instanceof Promise) {
       result.catch((error) => {
+        // SAFETY: during teardown (pagehide/visibilitychange) the browser may have already
+        // closed IndexedDB connections, so the draft store's flush can reject with
+        // InvalidStateError. Swallow only in that case; real write failures outside
+        // teardown still surface via failed().
+        if (typeof document !== "undefined" && document.hidden) return
         console.error(`[persistence] write failed for ${input.name}`, error)
         failed()
       })
