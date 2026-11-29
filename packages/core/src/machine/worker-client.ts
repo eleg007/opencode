@@ -179,7 +179,7 @@ export const fromWebSocket = Effect.fn("WorkerClient.fromWebSocket")(function* (
   yield* Deferred.await(opened).pipe(Effect.onError(() => Effect.sync(() => close(NORMAL_CLOSE))))
 
   return {
-    describe: () => ({ kind: "websocket" }),
+    describe: () => ({ type: "websocket" }),
     send: (message) =>
       Effect.sync(() => {
         if (socket.readyState !== 1) return
@@ -192,7 +192,7 @@ export const fromWebSocket = Effect.fn("WorkerClient.fromWebSocket")(function* (
       }),
       Effect.mapError(() => new Link.Closed()),
     ),
-  } satisfies Link.Carrier
+  } satisfies Link.HomeCarrier
 })
 
 /**
@@ -201,7 +201,7 @@ export const fromWebSocket = Effect.fn("WorkerClient.fromWebSocket")(function* (
  */
 export const dial = Effect.fn("WorkerClient.dial")(function* (
   id: Environment.ID | Workspace.ID,
-  carrier: Link.Carrier,
+  carrier: Link.HomeCarrier,
   options: { readonly peerKey: Uint8Array; readonly fixed?: Link.Fixed; readonly machine?: Machine.Interface },
 ) {
   const environmentID = Environment.ID.make(id)
@@ -267,6 +267,7 @@ export const stdio = Effect.fn("WorkerClient.stdio")(function* (
     environmentID,
     {
       hello: first.hello,
+      describe: () => ({ type: "stdio" }),
       send: (message) => {
         Queue.offerUnsafe(outbox, message)
       },

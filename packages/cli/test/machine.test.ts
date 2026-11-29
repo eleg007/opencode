@@ -1,5 +1,5 @@
 import { NodeServices } from "@effect/platform-node"
-import type { MachineInfo, MachineInvite } from "@opencode/client/promise"
+import type { MachineInvite, MachineTransport } from "@opencode/client/promise"
 import { describe, expect, test } from "bun:test"
 import { Console, Effect, Option, Stdio } from "effect"
 import { EOL } from "node:os"
@@ -121,27 +121,35 @@ describe("machine output formatting", () => {
   )
 
   test.each([
-    [{ kind: "websocket" }, "websocket"],
-    [{ kind: "iroh" }, "iroh"],
-    [{ kind: "iroh", path: "direct", rtt: 81.6 }, "iroh direct 82ms"],
-    [{ kind: "iroh", path: "relayed", rtt: 123 }, "iroh relayed 123ms"],
-    [{ kind: "iroh", path: "direct", rtt: 0 }, "iroh direct 0ms"],
-  ] satisfies Array<[MachineInfo["connection"], string]>)("prints connection %j", (connection, label) => {
-    expect(formatMachineList([{ id: "gpu", paired: true, online: true, os: "linux", arch: "x64", connection }])).toBe(
-      `gpu  paired  connected  linux/x64  ${label}`,
+    [{ type: "websocket" }, "websocket"],
+    [{ type: "stdio" }, "stdio"],
+    [{ type: "iroh" }, "iroh"],
+    [{ type: "iroh", route: { path: "direct", rttMs: 81.6 } }, "iroh direct 82ms"],
+    [{ type: "iroh", route: { path: "relayed", rttMs: 123 } }, "iroh relayed 123ms"],
+    [{ type: "iroh", route: { path: "direct", rttMs: 0 } }, "iroh direct 0ms"],
+  ] satisfies Array<[MachineTransport, string]>)("prints transport %j", (transport, label) => {
+    expect(formatMachineList([{ id: "gpu", status: { type: "online", os: "linux", arch: "x64", transport } }])).toBe(
+      `gpu  online  linux/x64  ${label}`,
     )
-    expect(formatMachineList([{ id: "gpu", paired: true, online: false, connection }])).toBe("gpu  paired  offline")
   })
 
   test("formats empty and populated machine lists", () => {
     expect(formatMachineList([])).toBe("No machines added.")
     expect(
       formatMachineList([
-        { id: "gpu", paired: true, online: true, os: "linux", arch: "x64" },
-        { id: "laptop", paired: true, online: false },
-        { id: "worker", paired: false, online: false },
+        { id: "gpu", status: { type: "online", os: "linux", arch: "x64", transport: { type: "websocket" } } },
+        { id: "laptop", status: { type: "offline" } },
+        { id: "worker", status: { type: "unpaired" } },
+        { id: "pro", status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 2, server: 3 } } },
       ]),
-    ).toBe(["gpu     paired   connected  linux/x64", "laptop  paired   offline", "worker  waiting  offline"].join(EOL))
+    ).toBe(
+      [
+        "gpu     online        linux/x64  websocket",
+        "laptop  offline",
+        "worker  unpaired",
+        "pro     incompatible  worker speaks protocol 2, this server needs 3; update opencode-worker on that machine",
+      ].join(EOL),
+    )
   })
 
   test("formats actionable error messages", () => {

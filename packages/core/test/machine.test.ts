@@ -18,6 +18,7 @@ const connected = Effect.gen(function* () {
   return { worker, environment: machine.environment }
 })
 
+const websocket = (): Machine.Transport => ({ type: "websocket" })
 const command = ChildProcess.make("/bin/sh", ["-c", "make"], { cwd: "/work" })
 const bytes = (value: string) => new TextEncoder().encode(value)
 const text = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
@@ -204,7 +205,7 @@ describe("machine driver", () => {
         const late: Machine.ToWorker[] = []
         let replaced = false
         const dial = (send: Machine.Connection["send"]) =>
-          Effect.forkChild(machine.connect({ hello: hello(), send, messages: Stream.never }), {
+          Effect.forkChild(machine.connect({ hello: hello(), describe: websocket, send, messages: Stream.never }), {
             startImmediately: true,
           })
         yield* dial((message) => replaced && late.push(message))
@@ -234,6 +235,7 @@ describe("machine driver", () => {
           // A scheduler that pauses the connection every few steps, so the newer one can arrive between two messages.
           yield* Effect.forkChild(
             machine.connect({
+              describe: websocket,
               hello: hello(),
               send: (message) => {
                 if (message.type === "start") started.push(message.id)
@@ -264,6 +266,7 @@ describe("machine driver", () => {
           replaced = true
           yield* Effect.forkChild(
             machine.connect({
+              describe: websocket,
               hello: hello([{ id, pid: 7, state: "running", bytes: 0 }]),
               send: () => {},
               messages: Stream.never,
@@ -778,9 +781,12 @@ describe("machine wire", () => {
       const environment = machine.environment
       expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
       const serve = (served: Machine.Hello) =>
-        Effect.forkChild(machine.connect({ hello: served, send: () => {}, messages: Stream.never }), {
-          startImmediately: true,
-        })
+        Effect.forkChild(
+          machine.connect({ hello: served, describe: websocket, send: () => {}, messages: Stream.never }),
+          {
+            startImmediately: true,
+          },
+        )
 
       const windows = yield* serve({ ...hello(), os: "win32", home: "C:\\Users\\worker", shell: "pwsh" })
       expect([environment.path === win32, environment.shell]).toEqual([true, "pwsh"])

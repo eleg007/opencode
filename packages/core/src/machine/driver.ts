@@ -23,19 +23,19 @@ const MAX_STDIN_CHUNK_SIZE = 64 * 1024
 
 /** Why the home refused a worker that proved its key: it cannot serve the hello. */
 export const Refusal = Schema.Union([
-  Schema.TaggedStruct("ProtocolMismatch", { worker: Schema.Number, server: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
   /** The first message could not be read as a hello. */
-  Schema.TaggedStruct("ProtocolError", {}),
+  Schema.Struct({ type: Schema.Literal("protocol-error") }),
 ])
 export type Refusal = typeof Refusal.Type
 
 export const describeRefusal = (refusal: Refusal) => {
-  switch (refusal._tag) {
-    case "ProtocolMismatch":
+  switch (refusal.type) {
+    case "protocol-mismatch":
       return `worker speaks protocol ${refusal.worker}, this server needs ${refusal.server}; ${
         refusal.worker < refusal.server ? "update opencode-worker on that machine" : "update OpenCode on this server"
       }`
-    case "ProtocolError":
+    case "protocol-error":
       return "worker sent a first message this server can't read; update opencode-worker on that machine"
   }
 }
@@ -97,16 +97,30 @@ export const rules = (hello: Partial<Pick<Hello, "os" | "shell">>) => ({
 /** A peer request as the home asks for it, before it is given a `req`. */
 export type PeerRequest<M = PeerCall> = M extends unknown ? Omit<M, "req"> : never
 
-export const ConnectionInfo = Schema.Struct({
-  kind: Schema.Literals(["websocket", "iroh"]),
-  path: Schema.optionalKey(Schema.Literals(["direct", "relayed"])),
-  /** Round-trip time in milliseconds. */
-  rtt: Schema.optionalKey(Schema.Number),
-})
+/** How a worker is connected: a WebSocket, a pipe such as `ssh`, or Iroh with the route it uses once it has found one. */
+export const Transport = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("websocket") }),
+  Schema.Struct({ type: Schema.Literal("stdio") }),
+  Schema.Struct({
+    type: Schema.Literal("iroh"),
+    route: Schema.optionalKey(
+      Schema.Struct({
+        path: Schema.Literals(["direct", "relayed"]),
+        /** Round-trip time in milliseconds. */
+        rttMs: Schema.Number,
+      }),
+    ),
+  }),
+])
+export type Transport = typeof Transport.Type
+
+/** A machine's connection now: connected with its hello, or offline and why. */
+export type Status = Offline | { readonly _tag: "Connected"; readonly hello: Hello; readonly transport: Transport }
 
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
-  readonly describe?: () => typeof ConnectionInfo.Type
+  /** Read on demand, so a route change is reflected by the next machine list. */
+  readonly describe: () => Transport
   readonly hello: Hello
   /** Queues the message and returns. A message queued on a connection that is lost is dropped. */
   readonly send: (message: ToWorker) => void
@@ -143,7 +157,7 @@ export interface Interface {
   readonly connected: Effect.Effect<Hello, NotSent>
   /** The hello of the connection being served, if there is one. */
   readonly hello: () => Hello | undefined
-  readonly describe: () => typeof ConnectionInfo.Type | undefined
+  readonly status: () => Status
   /** Sends one peer request on the current connection and waits for its answer. */
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
   /** The peer links that are up, as the current connection's hello and messages since report them. */
@@ -615,7 +629,10 @@ export const make = (id: Environment.ID): Interface => {
     connected,
     links: () => link()?.links ?? new Set(),
     hello: () => link()?.hello,
-    describe: () => link()?.describe?.(),
+    status: () =>
+      state._tag === "Connected"
+        ? { _tag: "Connected", hello: state.link.hello, transport: state.link.describe() }
+        : state,
     // Its driver runs only argv, cwd and env, under the shell the worker names: `sh -c` when it names none, which is
     // the contract every worker can meet. The path rules and shell are read on each use, so a handle taken before the
     // worker first connected follows the machine it turns out to be.

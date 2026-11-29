@@ -52,9 +52,10 @@ const makeCarrierPair = Effect.gen(function* () {
   const hangUp = Effect.all([Queue.end(toHome), Queue.end(toWorker)]).pipe(Effect.asVoid)
   return {
     home: {
+      describe: () => ({ type: "websocket" }),
       send: (frame: Uint8Array) => Queue.offer(toWorker, new Uint8Array(frame)).pipe(Effect.asVoid),
       receive: Queue.take(toHome).pipe(Effect.mapError(() => new Link.Closed())),
-    } satisfies Link.Carrier,
+    } satisfies Link.HomeCarrier,
     worker: {
       send: (frame: Uint8Array) => Queue.offer(toHome, new Uint8Array(frame)).pipe(Effect.asVoid),
       receive: Queue.take(toWorker).pipe(Effect.mapError(() => new Link.Closed())),
@@ -68,6 +69,7 @@ describe("WorkerClient.fromConnection", () => {
     Effect.gen(function* () {
       const serve = (system: Pick<Hello, "os" | "home" | "shell">) =>
         WorkerClient.fromConnection(Environment.ID.make("box"), {
+          describe: () => ({ type: "websocket" }),
           hello: {
             type: "hello",
             protocol: 3,
@@ -283,7 +285,11 @@ describe("WorkerClient.dial", () => {
   it.effect("propagates caller interruption without turning it into Refused", () =>
     Effect.gen(function* () {
       const homeKey = newKey()
-      const silent: Link.Carrier = { send: () => Effect.void, receive: Effect.never }
+      const silent: Link.HomeCarrier = {
+        describe: () => ({ type: "websocket" }),
+        send: () => Effect.void,
+        receive: Effect.never,
+      }
       const waiting = yield* Effect.forkChild(
         Link.serveDirect(silent, { machine: id, peerKey: newKey().publicKey }).pipe(
           Effect.provide(identityLayer(homeKey)),

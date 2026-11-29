@@ -128,10 +128,10 @@ export interface Transport {
  * one writer never has more than a frame waiting behind a slow peer, and it drops a socket that takes nothing at all
  * for `STALL`.
  */
-export const carrier = (reader: Socket.Reader, transport: Transport): Link.Carrier => {
+export const carrier = (reader: Socket.Reader, transport: Transport): Link.HomeCarrier => {
   const waiting: Array<Uint8Array | string> = []
   return {
-    describe: () => ({ kind: "websocket" }),
+    describe: () => ({ type: "websocket" }),
     send: (message) =>
       Effect.gen(function* () {
         const taken = Latch.makeUnsafe()

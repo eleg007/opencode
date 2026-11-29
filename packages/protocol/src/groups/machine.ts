@@ -14,20 +14,51 @@ const annotations = (identifier: string, summary: string, description: string) =
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   })
 
+/** How a worker is connected: a WebSocket, a pipe such as `ssh`, or Iroh with the route it uses once it has found one. */
+export const MachineTransport = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("websocket") }),
+  Schema.Struct({ type: Schema.Literal("stdio") }),
+  Schema.Struct({
+    type: Schema.Literal("iroh"),
+    route: Schema.optionalKey(
+      Schema.Struct({
+        path: Schema.Literals(["direct", "relayed"]),
+        /** Round-trip time in milliseconds. */
+        rttMs: Schema.Number,
+      }),
+    ),
+  }),
+]).annotate({ identifier: "Machine.Transport" })
+export type MachineTransport = typeof MachineTransport.Type
+
+/** Why the server refused a worker that proved its key: it cannot serve the worker's first message. */
+export const MachineRefusal = Schema.Union([
+  /** The worker speaks a different protocol version than this server. Update whichever is older. */
+  Schema.Struct({ type: Schema.Literal("protocol-mismatch"), worker: Schema.Int, server: Schema.Int }),
+  /** The worker's first message could not be read. */
+  Schema.Struct({ type: Schema.Literal("protocol-error") }),
+]).annotate({ identifier: "Machine.Refusal" })
+export type MachineRefusal = typeof MachineRefusal.Type
+
+export const MachineStatus = Schema.Union([
+  /** Added, and no worker has joined it yet. */
+  Schema.Struct({ type: Schema.Literal("unpaired") }),
+  /** Joined, and no worker is connected. */
+  Schema.Struct({ type: Schema.Literal("offline") }),
+  Schema.Struct({
+    type: Schema.Literal("online"),
+    os: Schema.String,
+    arch: Schema.String,
+    transport: MachineTransport,
+  }),
+  /** The worker's last connection was refused, and none has been served since. */
+  Schema.Struct({ type: Schema.Literal("incompatible"), reason: MachineRefusal }),
+]).annotate({ identifier: "Machine.Status" })
+export type MachineStatus = typeof MachineStatus.Type
+
 export const MachineInfo = Schema.Struct({
   id: Schema.String,
-  online: Schema.Boolean,
-  paired: Schema.Boolean,
-  os: Schema.optionalKey(Schema.String),
-  arch: Schema.optionalKey(Schema.String),
-  connection: Schema.optionalKey(
-    Schema.Struct({
-      kind: Schema.Literals(["websocket", "iroh"]),
-      path: Schema.optionalKey(Schema.Literals(["direct", "relayed"])),
-      /** Round-trip time in milliseconds. */
-      rtt: Schema.optionalKey(Schema.Number),
-    }),
-  ),
+  status: MachineStatus,
 }).annotate({ identifier: "Machine.Info" })
 export type MachineInfo = typeof MachineInfo.Type
 
@@ -98,7 +129,7 @@ export const MachineEndpoints = [
   HttpApiEndpoint.get("machine.list", "/api/experimental/machine", {
     success: Schema.Struct({ data: Schema.Array(MachineInfo) }),
     error: [ForbiddenError],
-  }).annotateMerge(annotations("list", "List machines", "List known machines and whether each is paired and online.")),
+  }).annotateMerge(annotations("list", "List machines", "List known machines and the status of each.")),
   HttpApiEndpoint.post("machine.add", "/api/experimental/machine", {
     payload: MachineAddPayload,
     success: Schema.Struct({ data: MachineInvite }),

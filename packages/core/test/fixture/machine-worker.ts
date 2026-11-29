@@ -333,6 +333,7 @@ export const makeWorker = (
       current.fiber = yield* Effect.forkIn(
         host.connect({
           hello,
+          describe: () => ({ type: "websocket" }),
           send: (message) => {
             if (current.open) receive(message)
           },

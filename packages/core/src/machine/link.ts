@@ -95,13 +95,16 @@ export class Refused extends Schema.TaggedError<Refused>()("Link.Refused", {}) {
   }
 }
 
+/** A carrier the home serves a worker on, which says how that worker is connected. */
+export interface HomeCarrier extends Carrier {
+  readonly describe: Machine.Connection["describe"]
+}
+
 /**
  * Carries one binary message at a time, in order: a WebSocket, through whatever relays it. Both `send` and `receive`
  * must be interruptible, or `accept`'s deadline cannot cut short a peer that stops reading or writing.
  */
 export interface Carrier {
-  /** Read on demand, so a path change is reflected by the next machine list. */
-  readonly describe?: Machine.Connection["describe"]
   readonly send: (message: Uint8Array) => Effect.Effect<void>
   /** The next message, failing once the carrier has ended. */
   readonly receive: Effect.Effect<Uint8Array, Closed>
@@ -187,12 +190,12 @@ export type ParsedHello =
 
 /** A worker's first message: its hello, or why the home cannot serve it. */
 export const parseHello = (bytes: Uint8Array): ParsedHello => {
-  const unreadable: ParsedHello = { _tag: "Rejected", reason: { _tag: "ProtocolError" } }
+  const unreadable: ParsedHello = { _tag: "Rejected", reason: { type: "protocol-error" } }
   const message = Option.flatMap(decodeUtf8(bytes), decodeJson)
   const version = Option.flatMap(message, decodeHelloProtocol)
   if (Option.isNone(message) || Option.isNone(version)) return unreadable
   if (version.value.protocol !== PROTOCOL)
-    return { _tag: "Rejected", reason: { _tag: "ProtocolMismatch", worker: version.value.protocol, server: PROTOCOL } }
+    return { _tag: "Rejected", reason: { type: "protocol-mismatch", worker: version.value.protocol, server: PROTOCOL } }
   const hello = decodeHello(message.value)
   if (Option.isNone(hello)) return unreadable
   return { _tag: "Accepted", hello: hello.value }
@@ -203,7 +206,7 @@ export const logRefusal = (machine: Environment.ID, reason: Machine.Refusal) =>
   Effect.logWarning(`Refused machine ${machine}: ${Machine.describeRefusal(reason)}`)
 
 const serveWith = Effect.fnUntraced(function* (
-  carrier: Carrier,
+  carrier: HomeCarrier,
   authenticate: Authenticate,
   refused: (machine: Environment.ID, reason: Machine.Refusal) => Effect.Effect<void>,
   fixed: Fixed,
@@ -224,7 +227,7 @@ const serveWith = Effect.fnUntraced(function* (
 
 /** A link past its hello: its frames, and `options.persist` told of every change to its ciphers from now on. */
 const open = Effect.fnUntraced(function* (
-  carrier: Carrier,
+  carrier: HomeCarrier,
   link: {
     readonly machine: Environment.ID
     readonly hello: Hello
@@ -281,7 +284,7 @@ const open = Effect.fnUntraced(function* (
  * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`.
  */
 export const serve = Effect.fn("Link.serve")(function* (
-  carrier: Carrier,
+  carrier: HomeCarrier,
   fixed: Fixed = {},
   options: ServeOptions = {},
 ) {
@@ -296,7 +299,7 @@ export const serve = Effect.fn("Link.serve")(function* (
  * `fixed.rekeyInterval` must be the one the link was served with.
  */
 export const resume = Effect.fn("Link.resume")(function* (
-  carrier: Carrier,
+  carrier: HomeCarrier,
   state: Resumable,
   fixed: Fixed = {},
   options: ServeOptions = {},
@@ -318,7 +321,7 @@ export const resume = Effect.fn("Link.resume")(function* (
  * pinned by the caller (e.g. a cloud VM or sandbox binding), without consulting `Machines.Service`.
  */
 export const serveDirect = Effect.fn("Link.serveDirect")(function* (
-  carrier: Carrier,
+  carrier: HomeCarrier,
   options: { readonly machine: Environment.ID; readonly peerKey: Uint8Array },
   fixed: Fixed = {},
 ) {
