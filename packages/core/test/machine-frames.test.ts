@@ -762,6 +762,9 @@ for (const protocol of [2, 4]) {
         expect(JSON.stringify(logs)).toContain(
           `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
         )
+        expect((yield* paired.machines.list()).map((machine) => machine.status)).toEqual([
+          { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 3 } },
+        ])
         const offline = yield* paired.machines.home(paired.id).pipe(Effect.flip)
         expect(offline.message).toBe(
           `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
